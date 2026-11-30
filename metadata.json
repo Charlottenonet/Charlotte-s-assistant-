@@ -1,0 +1,6 @@
+{
+  "name": "Charlotte Nonet — Charlie Voice Concierge",
+  "description": "Minimalist portfolio and real-time multilingual voice assistant Charlie for Charlotte Nonet, Master 2 Strategic Communication & Marketing candidate.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
