@@ -1,9 +1,10 @@
 import dotenv from "dotenv";
 dotenv.config();
 
+import crypto from "node:crypto";
 import http from "node:http";
 import path from "node:path";
-import express from "express";
+import express, { type Response } from "express";
 import { WebSocketServer, type WebSocket } from "ws";
 import { GoogleGenAI, Modality, type LiveServerMessage } from "@google/genai";
 
@@ -51,6 +52,14 @@ GUIDELINES:
 - If asked what languages Charlotte speaks, be honest: French, English, Spanish basics, and a little bit of Japanese (not Korean—make clear that Korean is a language you, Charlie, speak for the voice app).
 - If a recruiter asks to contact Charlotte or review her CV, mention her email (charlotte.nonet at efap dot com), her LinkedIn profile, or that they can view and download her CV directly on this page.`;
 
+type LivePayload = Record<string, unknown>;
+
+interface LiveBridge {
+  sendAudio: (base64Data: string) => void;
+  sendText: (text: string) => void;
+  close: () => void;
+}
+
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
@@ -67,16 +76,315 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
+async function createCharlieLiveBridge(handlers: {
+  send: (payload: LivePayload) => void;
+  onClosed?: () => void;
+}): Promise<LiveBridge> {
+  let closed = false;
+  let liveSession: Awaited<ReturnType<GoogleGenAI["live"]["connect"]>> | null = null;
+
+  const ai = getGeminiClient();
+
+  const sessionPromise = ai.live.connect({
+    model: "gemini-3.8-live",
+    config: {
+      responseModalities: [Modality.AUDIO],
+      speechConfig: {
+        voiceConfig: {
+          prebuiltVoiceConfig: { voiceName: "Kore" },
+        },
+      },
+      inputAudioTranscription: {},
+      outputAudioTranscription: {},
+      systemInstruction: CHARLIE_SYSTEM_INSTRUCTION,
+    },
+    callbacks: {
+      onopen: () => {
+        // Wait for setupComplete (sessionPromise resolution) before signaling ready
+      },
+      onmessage: (message: LiveServerMessage) => {
+        if (closed) return;
+        const content = message.serverContent;
+        if (!content) return;
+
+        if (content.interrupted) {
+          handlers.send({ type: "interrupted" });
+        }
+
+        if (content.inputTranscription?.text) {
+          handlers.send({
+            type: "inputTranscript",
+            text: content.inputTranscription.text,
+            finished: Boolean(content.inputTranscription.finished),
+          });
+        }
+
+        if (content.outputTranscription?.text) {
+          handlers.send({
+            type: "outputTranscript",
+            text: content.outputTranscription.text,
+            finished: Boolean(content.outputTranscription.finished),
+          });
+        }
+
+        for (const part of content.modelTurn?.parts ?? []) {
+          if (part.inlineData?.data) {
+            handlers.send({
+              type: "audio",
+              data: part.inlineData.data,
+            });
+          }
+        }
+
+        if (content.turnComplete) {
+          handlers.send({ type: "turnComplete" });
+        }
+      },
+      onerror: (err: unknown) => {
+        if (closed) return;
+        const errMsg =
+          err instanceof Error ? err.message : "Live session encountered an error.";
+        handlers.send({ type: "error", message: errMsg });
+      },
+      onclose: (ev: { code?: number; reason?: string }) => {
+        if (!closed) {
+          if (ev?.reason) {
+            handlers.send({ type: "error", message: ev.reason });
+          }
+          handlers.send({ type: "closed" });
+          closed = true;
+          handlers.onClosed?.();
+        }
+      },
+    },
+  });
+
+  liveSession = await sessionPromise;
+  if (!closed) {
+    handlers.send({ type: "ready" });
+  }
+
+  return {
+    sendAudio(base64Data: string) {
+      if (closed || !liveSession) return;
+      liveSession.sendRealtimeInput({
+        audio: {
+          data: base64Data,
+          mimeType: "audio/pcm;rate=16000",
+        },
+      });
+    },
+    sendText(text: string) {
+      if (closed || !liveSession) return;
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      liveSession.sendRealtimeInput({
+        text: trimmed,
+      });
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      if (liveSession) {
+        try {
+          liveSession.close();
+        } catch {
+          // Ignore close errors during teardown
+        }
+        liveSession = null;
+      }
+      handlers.onClosed?.();
+    },
+  };
+}
+
+interface HttpLiveSession {
+  id: string;
+  bridge: LiveBridge | null;
+  queue: LivePayload[];
+  res: Response | null;
+  closed: boolean;
+  orphanTimer: ReturnType<typeof setTimeout> | null;
+  heartbeatTimer: ReturnType<typeof setInterval> | null;
+}
+
 async function startServer() {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: "2mb" }));
+
+  const httpSessions = new Map<string, HttpLiveSession>();
+
+  const cleanupHttpSession = (sessionId: string) => {
+    const session = httpSessions.get(sessionId);
+    if (!session || session.closed) return;
+    session.closed = true;
+    if (session.orphanTimer) {
+      clearTimeout(session.orphanTimer);
+      session.orphanTimer = null;
+    }
+    if (session.heartbeatTimer) {
+      clearInterval(session.heartbeatTimer);
+      session.heartbeatTimer = null;
+    }
+    if (session.bridge) {
+      session.bridge.close();
+      session.bridge = null;
+    }
+    if (session.res && !session.res.writableEnded) {
+      try {
+        session.res.end();
+      } catch {
+        // Ignore stream end errors
+      }
+      session.res = null;
+    }
+    httpSessions.delete(sessionId);
+  };
+
+  const emitToHttpSession = (session: HttpLiveSession, payload: LivePayload) => {
+    if (session.closed) return;
+    if (session.res && !session.res.writableEnded) {
+      session.res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    } else {
+      session.queue.push(payload);
+    }
+  };
 
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true, hasApiKey: Boolean(process.env.GEMINI_API_KEY) });
   });
 
+  // HTTPS Streaming fallback for mobile browsers / proxies that block WebSockets
+  app.post("/api/live/session", async (_req, res) => {
+    const sessionId = crypto.randomUUID();
+    const session: HttpLiveSession = {
+      id: sessionId,
+      bridge: null,
+      queue: [],
+      res: null,
+      closed: false,
+      orphanTimer: null,
+      heartbeatTimer: null,
+    };
+
+    httpSessions.set(sessionId, session);
+
+    session.orphanTimer = setTimeout(() => {
+      if (!session.res) {
+        cleanupHttpSession(sessionId);
+      }
+    }, 30_000);
+
+    try {
+      const bridge = await createCharlieLiveBridge({
+        send: (payload) => emitToHttpSession(session, payload),
+        onClosed: () => {
+          if (!session.closed) {
+            cleanupHttpSession(sessionId);
+          }
+        },
+      });
+      if (session.closed) {
+        bridge.close();
+        res.status(410).json({ error: "Session closed before stream attached." });
+        return;
+      }
+      session.bridge = bridge;
+      res.json({ sessionId });
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Unable to connect to Gemini Live API.";
+      cleanupHttpSession(sessionId);
+      res.status(502).json({ error: message });
+    }
+  });
+
+  app.get("/api/live/stream", (req, res) => {
+    const sessionId =
+      typeof req.query.sessionId === "string" ? req.query.sessionId : "";
+    const session = httpSessions.get(sessionId);
+
+    if (!session || session.closed) {
+      res.status(404).json({ error: "Live session not found." });
+      return;
+    }
+
+    if (session.orphanTimer) {
+      clearTimeout(session.orphanTimer);
+      session.orphanTimer = null;
+    }
+
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+
+    session.res = res;
+    res.write(": connected\n\n");
+
+    while (session.queue.length > 0 && !session.closed) {
+      const nextPayload = session.queue.shift();
+      if (nextPayload) {
+        res.write(`data: ${JSON.stringify(nextPayload)}\n\n`);
+      }
+    }
+
+    session.heartbeatTimer = setInterval(() => {
+      if (!session.closed && !res.writableEnded) {
+        res.write(": ping\n\n");
+      }
+    }, 15_000);
+
+    req.on("close", () => {
+      cleanupHttpSession(sessionId);
+    });
+  });
+
+  app.post("/api/live/input", (req, res) => {
+    const body = req.body as {
+      sessionId?: string;
+      type?: string;
+      data?: string;
+      text?: string;
+    };
+    const sessionId = typeof body?.sessionId === "string" ? body.sessionId : "";
+    const session = httpSessions.get(sessionId);
+
+    if (!session || session.closed || !session.bridge) {
+      res.status(404).json({ error: "Live session is not active." });
+      return;
+    }
+
+    try {
+      if (body.type === "audio" && typeof body.data === "string") {
+        session.bridge.sendAudio(body.data);
+      } else if (body.type === "text" && typeof body.text === "string" && body.text.trim()) {
+        session.bridge.sendText(body.text);
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to forward input.";
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.post("/api/live/close", (req, res) => {
+    const body = req.body as { sessionId?: string };
+    if (typeof body?.sessionId === "string") {
+      cleanupHttpSession(body.sessionId);
+    }
+    res.json({ ok: true });
+  });
+
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({
+    noServer: true,
+    perMessageDeflate: false,
+  });
 
   if (IS_PRODUCTION) {
     const distDir = path.resolve(process.cwd(), "dist");
@@ -97,12 +405,12 @@ async function startServer() {
   }
 
   server.on("upgrade", (request, socket, head) => {
-    const pathname = new URL(
-      request.url ?? "/",
-      `http://${request.headers.host ?? "localhost"}`
-    ).pathname;
+    const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
 
     if (pathname === "/api/live") {
+      socket.on("error", (err) => {
+        console.error("WebSocket upgrade socket error:", err);
+      });
       wss.handleUpgrade(request, socket, head, (ws) => {
         wss.emit("connection", ws, request);
       });
@@ -110,90 +418,19 @@ async function startServer() {
   });
 
   wss.on("connection", async (clientWs: WebSocket) => {
-    let closed = false;
-    let liveSession: Awaited<ReturnType<GoogleGenAI["live"]["connect"]>> | null = null;
+    let bridge: LiveBridge | null = null;
+    let clientClosed = false;
 
-    const safeSend = (payload: Record<string, unknown>) => {
-      if (!closed && clientWs.readyState === clientWs.OPEN) {
+    const safeSend = (payload: LivePayload) => {
+      if (!clientClosed && clientWs.readyState === clientWs.OPEN) {
         clientWs.send(JSON.stringify(payload));
       }
     };
 
     try {
-      const ai = getGeminiClient();
-
-      const sessionPromise = ai.live.connect({
-        model: "gemini-3.8-live",
-        config: {
-          responseModalities: [Modality.AUDIO],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: "Kore" },
-            },
-          },
-          inputAudioTranscription: {},
-          outputAudioTranscription: {},
-          systemInstruction: CHARLIE_SYSTEM_INSTRUCTION,
-        },
-        callbacks: {
-          onopen: () => {
-            // Wait for setupComplete (sessionPromise resolution) before signaling ready
-          },
-          onmessage: (message: LiveServerMessage) => {
-            const content = message.serverContent;
-            if (!content) return;
-
-            if (content.interrupted) {
-              safeSend({ type: "interrupted" });
-            }
-
-            if (content.inputTranscription?.text) {
-              safeSend({
-                type: "inputTranscript",
-                text: content.inputTranscription.text,
-                finished: Boolean(content.inputTranscription.finished),
-              });
-            }
-
-            if (content.outputTranscription?.text) {
-              safeSend({
-                type: "outputTranscript",
-                text: content.outputTranscription.text,
-                finished: Boolean(content.outputTranscription.finished),
-              });
-            }
-
-            for (const part of content.modelTurn?.parts ?? []) {
-              if (part.inlineData?.data) {
-                safeSend({
-                  type: "audio",
-                  data: part.inlineData.data,
-                });
-              }
-            }
-
-            if (content.turnComplete) {
-              safeSend({ type: "turnComplete" });
-            }
-          },
-          onerror: (err: unknown) => {
-            const errMsg =
-              err instanceof Error ? err.message : "Live session encountered an error.";
-            safeSend({ type: "error", message: errMsg });
-          },
-          onclose: (ev: { code?: number; reason?: string }) => {
-            if (!closed) {
-              if (ev?.reason) {
-                safeSend({ type: "error", message: ev.reason });
-              }
-              safeSend({ type: "closed" });
-            }
-          },
-        },
+      bridge = await createCharlieLiveBridge({
+        send: safeSend,
       });
-
-      liveSession = await sessionPromise;
-      safeSend({ type: "ready" });
     } catch (error) {
       const message =
         error instanceof Error
@@ -205,7 +442,7 @@ async function startServer() {
     }
 
     clientWs.on("message", (raw) => {
-      if (closed || !liveSession) return;
+      if (clientClosed || !bridge) return;
       try {
         const parsed = JSON.parse(raw.toString()) as {
           type?: string;
@@ -214,16 +451,13 @@ async function startServer() {
         };
 
         if (parsed.type === "audio" && typeof parsed.data === "string") {
-          liveSession.sendRealtimeInput({
-            audio: {
-              data: parsed.data,
-              mimeType: "audio/pcm;rate=16000",
-            },
-          });
-        } else if (parsed.type === "text" && typeof parsed.text === "string" && parsed.text.trim()) {
-          liveSession.sendRealtimeInput({
-            text: parsed.text.trim(),
-          });
+          bridge.sendAudio(parsed.data);
+        } else if (
+          parsed.type === "text" &&
+          typeof parsed.text === "string" &&
+          parsed.text.trim()
+        ) {
+          bridge.sendText(parsed.text);
         }
       } catch (err) {
         console.error("Failed to process client WebSocket message:", err);
@@ -231,14 +465,10 @@ async function startServer() {
     });
 
     clientWs.on("close", () => {
-      closed = true;
-      if (liveSession) {
-        try {
-          liveSession.close();
-        } catch {
-          // Ignore close errors during teardown
-        }
-        liveSession = null;
+      clientClosed = true;
+      if (bridge) {
+        bridge.close();
+        bridge = null;
       }
     });
   });
