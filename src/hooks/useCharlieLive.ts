@@ -208,7 +208,6 @@ export function useCharlieLive() {
 
     if (outputAnalyserRef.current) {
       source.connect(outputAnalyserRef.current);
-      outputAnalyserRef.current.connect(ctx.destination);
     } else {
       source.connect(ctx.destination);
     }
@@ -248,66 +247,79 @@ export function useCharlieLive() {
       pendingPromptRef.current = initialPrompt ?? null;
 
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-        });
-        mediaStreamRef.current = stream;
-
-        const inputCtx = new AudioContext({ sampleRate: 16000 });
-        inputAudioCtxRef.current = inputCtx;
-        if (inputCtx.state === 'suspended') {
-          await inputCtx.resume();
-        }
-
         const outputCtx = new AudioContext({ sampleRate: 24000 });
         outputAudioCtxRef.current = outputCtx;
         if (outputCtx.state === 'suspended') {
           await outputCtx.resume();
         }
 
-        const inputAnalyser = inputCtx.createAnalyser();
-        inputAnalyser.fftSize = 256;
-        inputAnalyserRef.current = inputAnalyser;
-
         const outputAnalyser = outputCtx.createAnalyser();
         outputAnalyser.fftSize = 256;
+        outputAnalyser.connect(outputCtx.destination);
         outputAnalyserRef.current = outputAnalyser;
 
-        const source = inputCtx.createMediaStreamSource(stream);
-        const processor = inputCtx.createScriptProcessor(4096, 1, 1);
-        const silentGain = inputCtx.createGain();
-        silentGain.gain.value = 0;
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
+          mediaStreamRef.current = stream;
 
-        processorRef.current = processor;
-        silentGainRef.current = silentGain;
+          const inputCtx = new AudioContext({ sampleRate: 16000 });
+          inputAudioCtxRef.current = inputCtx;
+          if (inputCtx.state === 'suspended') {
+            await inputCtx.resume();
+          }
 
-        source.connect(inputAnalyser);
-        inputAnalyser.connect(processor);
-        processor.connect(silentGain);
-        silentGain.connect(inputCtx.destination);
+          const inputAnalyser = inputCtx.createAnalyser();
+          inputAnalyser.fftSize = 256;
+          inputAnalyserRef.current = inputAnalyser;
+
+          const source = inputCtx.createMediaStreamSource(stream);
+          const processor = inputCtx.createScriptProcessor(4096, 1, 1);
+          const silentGain = inputCtx.createGain();
+          silentGain.gain.value = 0;
+
+          processorRef.current = processor;
+          silentGainRef.current = silentGain;
+
+          source.connect(inputAnalyser);
+          inputAnalyser.connect(processor);
+          processor.connect(silentGain);
+          silentGain.connect(inputCtx.destination);
+
+          processor.onaudioprocess = (event) => {
+            if (
+              isMutedRef.current ||
+              !isReadyRef.current ||
+              !wsRef.current ||
+              wsRef.current.readyState !== WebSocket.OPEN
+            ) {
+              return;
+            }
+            const rawChannel = event.inputBuffer.getChannelData(0);
+            const resampled = downsampleBuffer(rawChannel, inputCtx.sampleRate, 16000);
+            const base64Audio = float32ToBase64Pcm16(resampled);
+            wsRef.current.send(JSON.stringify({ type: 'audio', data: base64Audio }));
+          };
+        } catch (micError) {
+          setIsMuted(true);
+          isMutedRef.current = true;
+          if (!initialPrompt) {
+            const micMsg =
+              micError instanceof DOMException && micError.name === 'NotAllowedError'
+                ? 'Microphone access was blocked — you can still type or click a prompt to hear Charlie.'
+                : 'No microphone detected — you can still type or click a prompt to hear Charlie.';
+            setErrorMessage(micMsg);
+          }
+        }
 
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const ws = new WebSocket(`${protocol}//${window.location.host}/api/live`);
         wsRef.current = ws;
-
-        processor.onaudioprocess = (event) => {
-          if (
-            isMutedRef.current ||
-            !isReadyRef.current ||
-            !wsRef.current ||
-            wsRef.current.readyState !== WebSocket.OPEN
-          ) {
-            return;
-          }
-          const rawChannel = event.inputBuffer.getChannelData(0);
-          const resampled = downsampleBuffer(rawChannel, inputCtx.sampleRate, 16000);
-          const base64Audio = float32ToBase64Pcm16(resampled);
-          wsRef.current.send(JSON.stringify({ type: 'audio', data: base64Audio }));
-        };
 
         ws.onmessage = (event) => {
           try {

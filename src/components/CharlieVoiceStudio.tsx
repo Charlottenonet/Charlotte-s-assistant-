@@ -8,11 +8,12 @@ import {
   Send,
   Volume2,
 } from 'lucide-react';
-import { CHARLIE_STARTERS } from '../data/charlotteProfile';
+import { CHARLIE_STARTERS, type AppLang } from '../data/charlotteProfile';
 import type { CharlieStatus, TranscriptEntry } from '../hooks/useCharlieLive';
 import { AcousticOrb } from './AcousticOrb';
 
 interface CharlieVoiceStudioProps {
+  lang: AppLang;
   status: CharlieStatus;
   isMuted: boolean;
   errorMessage: string | null;
@@ -26,6 +27,7 @@ interface CharlieVoiceStudioProps {
 }
 
 export function CharlieVoiceStudio({
+  lang,
   status,
   isMuted,
   errorMessage,
@@ -42,6 +44,51 @@ export function CharlieVoiceStudio({
 
   const isActive = status === 'listening' || status === 'speaking';
   const isConnecting = status === 'connecting';
+
+  const ui =
+    lang === 'fr'
+      ? {
+          subtitle: 'Assistante vocale · EN / FR / ES / 日本語 / 한국어',
+          connecting: 'Connexion',
+          speaking: 'Charlie parle',
+          muted: 'Micro coupé · Écrivez ou réactivez',
+          listening: "À l'écoute",
+          error: 'Session interrompue',
+          ready: 'Prêt',
+          welcome:
+            'Dites bonjour à Charlie en français, anglais, espagnol, japonais ou coréen — elle connaît parfaitement le parcours et les projets de Charlotte.',
+          conversation: 'Conversation',
+          clear: 'Effacer',
+          you: 'Vous',
+          tryAsking: 'Exemples de questions',
+          startTalking: 'Parler à Charlie',
+          endSession: 'Terminer',
+          mute: 'Couper',
+          unmute: 'Réactiver',
+          placeholder: 'Ou écrivez une question...',
+          sendAria: 'Envoyer un message à Charlie',
+        }
+      : {
+          subtitle: 'Voice Assistant · EN / FR / ES / 日本語 / 한국어',
+          connecting: 'Connecting',
+          speaking: 'Charlie is speaking',
+          muted: 'Muted · Type or unmute',
+          listening: 'Listening',
+          error: 'Session interrupted',
+          ready: 'Ready',
+          welcome:
+            'Say hello to Charlie in English, French, Spanish, Japanese, or Korean—she knows Charlotte’s background, projects, and goals inside out.',
+          conversation: 'Conversation',
+          clear: 'Clear',
+          you: 'You',
+          tryAsking: 'Try asking Charlie',
+          startTalking: 'Start Talking',
+          endSession: 'End Session',
+          mute: 'Mute',
+          unmute: 'Unmute',
+          placeholder: 'Or type a question...',
+          sendAria: 'Send message to Charlie',
+        };
 
   useEffect(() => {
     transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -60,7 +107,7 @@ export function CharlieVoiceStudio({
       return (
         <span className="inline-flex items-center gap-2 text-xs font-medium text-[#FAF7F2]">
           <Loader2 className="w-3.5 h-3.5 animate-spin" />
-          <span>Connecting</span>
+          <span>{ui.connecting}</span>
         </span>
       );
     }
@@ -68,7 +115,7 @@ export function CharlieVoiceStudio({
       return (
         <span className="inline-flex items-center gap-2 text-xs font-medium text-[#FAF7F2]">
           <Volume2 className="w-3.5 h-3.5" />
-          <span>Charlie is speaking</span>
+          <span>{ui.speaking}</span>
         </span>
       );
     }
@@ -78,12 +125,12 @@ export function CharlieVoiceStudio({
           {isMuted ? (
             <>
               <MicOff className="w-3.5 h-3.5 opacity-80" />
-              <span>Muted · Type or unmute</span>
+              <span>{ui.muted}</span>
             </>
           ) : (
             <>
               <Mic className="w-3.5 h-3.5" />
-              <span>Listening</span>
+              <span>{ui.listening}</span>
             </>
           )}
         </span>
@@ -93,14 +140,14 @@ export function CharlieVoiceStudio({
       return (
         <span className="inline-flex items-center gap-2 text-xs font-medium text-[#FFE4E1]">
           <AlertCircle className="w-3.5 h-3.5" />
-          <span>Session interrupted</span>
+          <span>{ui.error}</span>
         </span>
       );
     }
     return (
       <span className="inline-flex items-center gap-2 text-xs font-medium text-[#FAF7F2]/90">
         <Mic className="w-3.5 h-3.5" />
-        <span>Ready</span>
+        <span>{ui.ready}</span>
       </span>
     );
   };
@@ -110,7 +157,7 @@ export function CharlieVoiceStudio({
       aria-label="Charlie Voice Assistant"
       className="flex flex-col justify-between h-full bg-[#F2ECE5] border border-[#DDD0C8] rounded-2xl overflow-hidden"
     >
-      {/* Signature CV Cocoa-Taupe Arch Header Stage */}
+      {/* Signature CV Cocoa-Taupe Header Stage */}
       <div className="bg-[#82655A] text-[#FAF7F2] px-6 sm:px-8 pt-6 pb-7">
         <div className="flex items-center justify-between gap-4 pb-5 border-b border-[#FAF7F2]/20">
           <div>
@@ -120,9 +167,7 @@ export function CharlieVoiceStudio({
             >
               Charlie
             </h2>
-            <p className="text-xs text-[#FAF7F2]/80 mt-0.5">
-              Voice Assistant · EN / FR / 日本語 / 한국어
-            </p>
+            <p className="text-xs text-[#FAF7F2]/80 mt-0.5">{ui.subtitle}</p>
           </div>
           <div className="shrink-0">{renderStatusLabel()}</div>
         </div>
@@ -130,8 +175,8 @@ export function CharlieVoiceStudio({
         <div className="pt-6 pb-2">
           <AcousticOrb status={status} getAudioLevels={getAudioLevels} />
           {transcript.length === 0 && !errorMessage && (
-            <p className="mt-4 text-center text-sm text-[#FAF7F2]/90 max-w-sm mx-auto leading-relaxed">
-              Ask Charlie in English, French, Japanese, or Korean to explore Charlotte’s background in premium fashion, VIP relations, and marketing.
+            <p className="mt-4 text-center text-sm text-[#FAF7F2]/95 max-w-sm mx-auto leading-relaxed">
+              {ui.welcome}
             </p>
           )}
         </div>
@@ -155,21 +200,21 @@ export function CharlieVoiceStudio({
                 style={{ fontFamily: 'var(--font-display)' }}
                 className="text-xs font-semibold tracking-[0.12em] uppercase text-[#6E5850]"
               >
-                Conversation
+                {ui.conversation}
               </span>
               <button
                 type="button"
                 onClick={onClearTranscript}
                 className="text-xs text-[#6E5850] hover:text-[#3E2B24] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Clear
+                {ui.clear}
               </button>
             </div>
             <div className="max-h-36 overflow-y-auto pr-1 space-y-2.5 text-sm leading-relaxed">
               {transcript.map((entry) => (
                 <div key={entry.id} className="text-[#3E2B24]">
                   <span className="font-semibold text-xs text-[#82655A] mr-2">
-                    {entry.speaker === 'charlie' ? 'Charlie' : 'You'}
+                    {entry.speaker === 'charlie' ? 'Charlie' : ui.you}
                   </span>
                   <span>{entry.text}</span>
                 </div>
@@ -184,16 +229,21 @@ export function CharlieVoiceStudio({
             style={{ fontFamily: 'var(--font-display)' }}
             className="text-xs font-semibold tracking-[0.12em] uppercase text-[#6E5850] mb-2.5"
           >
-            Suggested Prompts
+            {ui.tryAsking}
           </p>
           <div className="grid grid-cols-2 gap-2">
-            {CHARLIE_STARTERS.map((starter) => (
+            {CHARLIE_STARTERS.map((starter, idx) => (
               <button
                 key={starter.id}
                 type="button"
                 disabled={isConnecting}
                 onClick={() => onSendText(starter.promptText)}
-                className="text-left px-3 py-2 rounded-lg bg-[#FAF7F2] border border-[#DDD0C8] hover:border-[#82655A] transition-colors disabled:opacity-50 cursor-pointer"
+                className={`text-left px-3 py-2 rounded-lg bg-[#FAF7F2] border border-[#DDD0C8] hover:border-[#82655A] transition-colors disabled:opacity-50 cursor-pointer ${
+                  idx === CHARLIE_STARTERS.length - 1 &&
+                  CHARLIE_STARTERS.length % 2 === 1
+                    ? 'col-span-2'
+                    : ''
+                }`}
               >
                 <span className="block text-xs font-semibold text-[#3E2B24] truncate">
                   {starter.languageLabel}
@@ -213,7 +263,7 @@ export function CharlieVoiceStudio({
                 className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#3E2B24] text-[#FAF7F2] text-sm font-medium hover:bg-[#543B32] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Mic className="w-4 h-4" />
-                <span>Start Voice Session</span>
+                <span>{ui.startTalking}</span>
               </button>
             ) : (
               <>
@@ -223,24 +273,24 @@ export function CharlieVoiceStudio({
                   className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#3E2B24] text-[#FAF7F2] text-sm font-medium hover:bg-[#543B32] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <PhoneOff className="w-4 h-4" />
-                  <span>End Session</span>
+                  <span>{ui.endSession}</span>
                 </button>
                 <button
                   type="button"
                   disabled={isConnecting}
                   onClick={onToggleMute}
-                  aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}
+                  aria-label={isMuted ? ui.unmute : ui.mute}
                   className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#FAF7F2] border border-[#DDD0C8] text-[#3E2B24] text-sm font-medium hover:border-[#82655A] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer"
                 >
                   {isMuted ? (
                     <>
                       <MicOff className="w-4 h-4 text-[#6E5850]" />
-                      <span>Unmute</span>
+                      <span>{ui.unmute}</span>
                     </>
                   ) : (
                     <>
                       <Mic className="w-4 h-4 text-[#82655A]" />
-                      <span>Mute</span>
+                      <span>{ui.mute}</span>
                     </>
                   )}
                 </button>
@@ -255,14 +305,14 @@ export function CharlieVoiceStudio({
                 type="text"
                 value={textInput}
                 onChange={(e) => setTextInput(e.target.value)}
-                placeholder="Or type a question..."
-                aria-label="Type a question for Charlie"
+                placeholder={ui.placeholder}
+                aria-label={ui.placeholder}
                 className="w-full px-3.5 py-2.5 rounded-lg bg-[#FAF7F2] border border-[#DDD0C8] text-sm text-[#3E2B24] placeholder:text-[#9A877F] focus:outline-none focus:border-[#82655A]"
               />
               <button
                 type="submit"
                 disabled={!textInput.trim() || isConnecting}
-                aria-label="Send message to Charlie"
+                aria-label={ui.sendAria}
                 className="p-2.5 rounded-lg bg-[#FAF7F2] border border-[#DDD0C8] text-[#3E2B24] hover:border-[#82655A] transition-colors disabled:opacity-40 shrink-0 cursor-pointer"
               >
                 <Send className="w-4 h-4" />
